@@ -1,7 +1,7 @@
-const VERSION = 'v8';
+const VERSION = 'v9';
 const CACHE = `doomscroll-fitness-${VERSION}`;
 const CACHE_PREFIX = 'doomscroll-fitness-';
-const CORE_ASSETS = ['./', './index.html', './app-core.js', './manifest.json', './icon.png'];
+const CORE_ASSETS = ['./', './index.html', './app-core.js', './manifest.json', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 // Not every deploy bundles a history CSV (it can contain personal data and is kept out of
 // some deploys), so it's cached best-effort and must never fail the whole install.
 const OPTIONAL_ASSETS = ['./josh-program-2026-08-08.csv'];

@@ -1,0 +1,7 @@
+{
+    "name": "doomscroll-fitness",
+    "private": true,
+    "scripts": {
+        "test": "node --test tests/app-core.test.js"
+    }
+}

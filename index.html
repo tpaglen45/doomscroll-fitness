@@ -8,7 +8,7 @@
     <meta name="apple-mobile-web-app-title" content="Doomscroll Fitness">
     <meta name="theme-color" content="#f8fafc">
     <link rel="manifest" href="manifest.json">
-    <link rel="apple-touch-icon" href="icon.png">
+    <link rel="apple-touch-icon" href="apple-touch-icon.png">
     <title>Doomscroll Fitness</title>
     <style>
         * {
@@ -407,6 +407,13 @@
             margin-top: 4px;
             display: block;
         }
+        .machine-photo-caption { font-size: 12px; color: var(--text-muted); margin-top: 6px; }
+        .exercise-row-main { display: flex; align-items: center; gap: 10px; min-width: 0; }
+        .exercise-row-photo {
+            width: 44px; height: 44px; border-radius: 10px; object-fit: cover;
+            border: 1px solid var(--border); flex-shrink: 0; cursor: pointer;
+        }
+        .photo-view-date { font-size: 13px; color: var(--text-muted); margin-top: 8px; }
         .photo-view-actions { display: flex; gap: 10px; margin-top: 14px; }
         .photo-view-actions .btn { flex: 1; }
 
@@ -824,7 +831,26 @@
         /* Settings shows its own update controls, so the toast would just cover them. */
         body:has(#view-settings.active) .update-toast { display: none; }
         .timer-toast.visible, .update-toast.visible { display:flex; }
-        .timer-value { font-size:20px; font-weight:800; min-width:58px; }
+        .timer-value { font-size:20px; font-weight:800; min-width:58px; font-variant-numeric:tabular-nums; }
+        .timer-toast.overtime { background: var(--success); color: #fff; }
+        .choose-workout-btn { margin-top: 10px; }
+        .active-banner { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+        .active-banner-title { font-size:15px; font-weight:600; }
+        .active-banner-sub { font-size:12px; color:var(--text-muted); margin-top:2px; }
+        .picker-week { font-size:12px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:.4px; margin:14px 0 6px; }
+        .picker-week:first-child { margin-top: 0; }
+        .picker-row {
+            width:100%; display:flex; justify-content:space-between; align-items:center; gap:10px;
+            padding:11px 12px; margin-bottom:6px; border-radius:12px; border:1px solid var(--border);
+            background:var(--card); color:var(--text); font:inherit; text-align:left; cursor:pointer;
+        }
+        .picker-row:active { background: var(--card2); }
+        .picker-row.next { border-color: var(--accent); background: var(--accent-dim); }
+        .picker-row-name { font-size:15px; font-weight:600; }
+        .picker-row-detail { font-size:12px; color:var(--text-muted); margin-top:2px; }
+        .picker-tag { font-size:12px; font-weight:600; white-space:nowrap; color:var(--text-muted); }
+        .picker-row.next .picker-tag { color: var(--accent); }
+        .picker-row.done .picker-tag { color: var(--success); }
         .dashboard { margin-bottom:18px; }
         .dashboard-controls { display:flex; gap:8px; margin:10px 0; }
         .dashboard-bars { display:flex; align-items:flex-end; gap:5px; height:110px; padding-top:10px; }
@@ -988,10 +1014,25 @@
             <button class="modal-close" onclick="closePhotoView()">×</button>
         </div>
         <img class="machine-photo-full" id="photo-view-img" alt="">
+        <div class="photo-view-date" id="photo-view-date"></div>
         <div class="photo-view-actions">
             <button class="btn btn-secondary btn-sm" onclick="retakePhotoFromModal()">Retake</button>
             <button class="btn btn-secondary btn-sm" onclick="removePhotoFromModal()">Remove Photo</button>
         </div>
+    </div>
+</div>
+
+<!-- Workout picker modal -->
+<div class="modal-overlay" id="workout-picker-modal" onclick="closeWorkoutPicker()">
+    <div class="modal-card" onclick="event.stopPropagation()">
+        <div class="modal-header">
+            <div>
+                <div class="modal-title">Choose a workout</div>
+                <div class="modal-subtitle">Any session from the 9-week program</div>
+            </div>
+            <button class="modal-close" onclick="closeWorkoutPicker()">×</button>
+        </div>
+        <div id="workout-picker-list"></div>
     </div>
 </div>
 
@@ -1945,11 +1986,20 @@ const state = {
 // ════════════════════════════════════════════════════════════
 
 function getHistory() {
-    return AppCore.safeJsonParse(localStorage.getItem('josh_program_history'), [], Array.isArray);
+    return AppCore.sanitizeHistory(AppCore.safeJsonParse(localStorage.getItem('josh_program_history'), [], Array.isArray));
 }
 
+// Returns false (after telling the user) if the browser refused the write, e.g. storage full.
+// Callers must not throw away the data they were saving when this fails.
 function saveHistory(h) {
-    localStorage.setItem('josh_program_history', JSON.stringify(h));
+    try {
+        localStorage.setItem('josh_program_history', JSON.stringify(h));
+        return true;
+    } catch (error) {
+        console.error('Saving history failed', error);
+        alert('Your workout could not be saved because this phone\'s storage for the app is full. Nothing has been lost: your sets are still in the open workout. Tap Backup on the History tab, then free up space and try again.');
+        return false;
+    }
 }
 
 // A session's (date, workout id) pair is stable even as the history array's indices shift
@@ -1971,11 +2021,15 @@ async function importBundledHistory() {
 
     try {
         const response = await fetch('./josh-program-2026-08-08.csv');
+        if (response.status === 404) {
+            // This deploy doesn't include the history file; don't ask for it again on every launch.
+            localStorage.setItem(versionKey, BUNDLED_HISTORY_VERSION);
+            return;
+        }
         if (!response.ok) throw new Error(`History request failed: ${response.status}`);
         const bundled = AppCore.historyFromCsv(await response.text(), PROGRAM);
         const current = getHistory();
-        saveHistory(AppCore.mergeHistory(current, bundled));
-        localStorage.setItem(versionKey, BUNDLED_HISTORY_VERSION);
+        if (saveHistory(AppCore.mergeHistory(current, bundled))) localStorage.setItem(versionKey, BUNDLED_HISTORY_VERSION);
     } catch (error) {
         console.warn('Bundled workout history could not be imported.', error);
     }
@@ -1995,11 +2049,22 @@ function getNextWorkout() {
 
 // ─── Active session persistence (so in-progress sets survive a closed tab) ───
 
+let warnedActiveSaveFailed = false;
+
 function saveActiveSession() {
-    if (state.activeSession) {
-        localStorage.setItem('josh_program_active_session', JSON.stringify(state.activeSession));
-    } else {
-        localStorage.removeItem('josh_program_active_session');
+    try {
+        if (state.activeSession) {
+            localStorage.setItem('josh_program_active_session', JSON.stringify(state.activeSession));
+        } else {
+            localStorage.removeItem('josh_program_active_session');
+        }
+        warnedActiveSaveFailed = false;
+    } catch (error) {
+        console.error('Saving the active workout failed', error);
+        if (!warnedActiveSaveFailed) {
+            warnedActiveSaveFailed = true;
+            alert('Storage is full, so this workout won\'t survive closing the app. Keep the app open until you tap Finish Workout.');
+        }
     }
 }
 
@@ -2030,43 +2095,133 @@ function loadActiveSession() {
             day: saved.day,
             sets: saved.sets,
             swaps: saved.swaps || {},
+            ...(saved.offPlan ? { offPlan: true } : {}),
         };
         const targetIndex = saved.editingKey ? findHistoryIndexByKey(history, saved.editingKey) : -1;
         if (targetIndex !== -1) history.splice(targetIndex, 1, recovered);
         else history.push(recovered);
-        saveHistory(history);
+        if (!saveHistory(history)) return; // keep the unsaved sets rather than drop them
     }
     localStorage.removeItem('josh_program_active_session');
 }
 
 // ─── Machine photos (one photo per exercise, keyed by its display name) ───
+// Photos live in IndexedDB, which has far more room than localStorage, so they can never crowd out
+// workout history. They're read into photoCache at startup so rendering can stay synchronous.
+// Each entry is { dataUrl, takenAt } and stays attached to the exercise name, so the photo of the
+// machine you used shows up again every time that exercise comes around.
 
-function getMachinePhotos() {
-    return AppCore.safeJsonParse(localStorage.getItem('josh_program_machine_photos'), {}, value => value && typeof value === 'object' && !Array.isArray(value));
+const PHOTO_DB_NAME = 'doomscroll-fitness';
+const PHOTO_STORE = 'machinePhotos';
+const LEGACY_PHOTO_KEY = 'josh_program_machine_photos';
+let photoCache = {};
+let photoDbPromise = null;
+
+function openPhotoDb() {
+    if (!photoDbPromise) {
+        photoDbPromise = new Promise((resolve, reject) => {
+            if (!('indexedDB' in window)) return reject(new Error('IndexedDB is not available'));
+            const request = indexedDB.open(PHOTO_DB_NAME, 1);
+            request.onupgradeneeded = () => request.result.createObjectStore(PHOTO_STORE);
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () => reject(request.error);
+        });
+        photoDbPromise.catch(() => { photoDbPromise = null; });
+    }
+    return photoDbPromise;
 }
 
-function saveMachinePhotos(map) {
-    localStorage.setItem('josh_program_machine_photos', JSON.stringify(map));
+async function photoWrite(apply) {
+    const db = await openPhotoDb();
+    await new Promise((resolve, reject) => {
+        const tx = db.transaction(PHOTO_STORE, 'readwrite');
+        apply(tx.objectStore(PHOTO_STORE));
+        tx.oncomplete = resolve;
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error || new Error('Photo save was aborted'));
+    });
 }
 
-function getMachinePhoto(name) {
-    return getMachinePhotos()[name] || null;
+async function readAllPhotos() {
+    const db = await openPhotoDb();
+    return new Promise((resolve, reject) => {
+        const out = {};
+        const tx = db.transaction(PHOTO_STORE, 'readonly');
+        const request = tx.objectStore(PHOTO_STORE).openCursor();
+        request.onsuccess = () => {
+            const cursor = request.result;
+            if (!cursor) return;
+            if (cursor.value && typeof cursor.value.dataUrl === 'string') out[cursor.key] = cursor.value;
+            cursor.continue();
+        };
+        tx.oncomplete = () => resolve(out);
+        tx.onerror = () => reject(tx.error);
+    });
 }
 
-function setMachinePhoto(name, dataUrl) {
-    const map = getMachinePhotos();
-    map[name] = dataUrl;
+function legacyPhotos() {
+    const map = AppCore.safeJsonParse(localStorage.getItem(LEGACY_PHOTO_KEY), {}, value => value && typeof value === 'object' && !Array.isArray(value));
+    const out = {};
+    Object.entries(map).forEach(([name, dataUrl]) => {
+        if (typeof dataUrl === 'string' && dataUrl.startsWith('data:image/')) out[name] = { dataUrl, takenAt: null };
+    });
+    return out;
+}
+
+// Loads photos into memory and moves any older localStorage photos into IndexedDB.
+async function loadMachinePhotos() {
     try {
-        saveMachinePhotos(map);
-    } catch (e) {
-        alert('Could not save that photo — your browser storage may be full. Try removing an older photo first.');
+        photoCache = await readAllPhotos();
+        const legacy = legacyPhotos();
+        const toMove = Object.keys(legacy).filter(name => !photoCache[name]);
+        if (toMove.length) await photoWrite(store => toMove.forEach(name => store.put(legacy[name], name)));
+        toMove.forEach(name => { photoCache[name] = legacy[name]; });
+        if (Object.keys(legacy).length) localStorage.removeItem(LEGACY_PHOTO_KEY);
+    } catch (error) {
+        console.warn('Machine photos could not be loaded from IndexedDB.', error);
+        photoCache = { ...legacyPhotos(), ...photoCache };
     }
 }
 
-function deleteMachinePhoto(name) {
-    const map = getMachinePhotos();
-    delete map[name];
-    saveMachinePhotos(map);
+function getMachinePhoto(name) {
+    return photoCache[name] || null;
+}
+
+async function setMachinePhoto(name, dataUrl) {
+    const entry = { dataUrl, takenAt: todayStr() };
+    try {
+        await photoWrite(store => store.put(entry, name));
+        photoCache[name] = entry;
+        return true;
+    } catch (error) {
+        console.error('Saving photo failed', error);
+        alert('Could not save that photo. Your phone may be out of storage.');
+        return false;
+    }
+}
+
+async function deleteMachinePhoto(name) {
+    try {
+        await photoWrite(store => store.delete(name));
+        delete photoCache[name];
+    } catch (error) {
+        alert('Could not remove that photo.');
+    }
+}
+
+function shortDate(dateStr) {
+    return new Date(dateStr + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
+// The photo block shown on an exercise card: your last photo of the machine, with when it was taken.
+function machinePhotoBlock(name) {
+    const photo = getMachinePhoto(name);
+    if (!photo) return '';
+    const when = photo.takenAt ? ` · taken ${shortDate(photo.takenAt)}` : '';
+    return `<div class="machine-photo-row">
+        <img class="machine-photo-thumb" src="${photo.dataUrl}" alt="Your machine for ${escapeHtml(name)}" onclick="openPhotoView('${escapeForJsAttr(name)}')">
+        <div class="machine-photo-caption">The machine you used last time${when}. Tap 📷 to replace it.</div>
+    </div>`;
 }
 
 // ─── Bonus exercises (user-added extras that reappear whenever this workout recurs) ───
@@ -2232,8 +2387,8 @@ function addDays(date, days) {
 }
 
 function todayAlreadyLogged() {
-    const h = getHistory();
-    return h.length > 0 && h[h.length - 1].date === todayStr();
+    const today = todayStr();
+    return getHistory().some(session => session.date === today);
 }
 
 // ════════════════════════════════════════════════════════════
@@ -2309,7 +2464,21 @@ function renderToday() {
         acc + Object.values(s.sets || {}).reduce((a, sets) => a + sets.length, 0), 0
     );
 
-    let html = `
+    let html = '';
+    const active = state.activeSession;
+    if (active && (active.editingKey || !workout || active.id !== workout.id)) {
+        html += `
+            <div class="card active-banner">
+                <div>
+                    <div class="active-banner-title">${active.editingKey ? 'Editing' : 'In progress'}: ${escapeHtml(active.name || 'Workout')}</div>
+                    <div class="active-banner-sub">Week ${escapeHtml(active.week || '')} · ${Object.values(active.sets || {}).reduce((n, sets) => n + sets.length, 0)} sets logged</div>
+                </div>
+                <button class="btn btn-primary btn-sm" style="width:auto;" onclick="switchTab('workout')">Resume</button>
+            </div>`;
+    }
+    const chooseButton = label => `<button class="btn btn-secondary btn-sm choose-workout-btn" style="width:100%;" onclick="openWorkoutPicker()">${label}</button>`;
+
+    html += `
         <div class="stats-row">
             <div class="stat-card">
                 <div class="stat-value">${totalSessions}</div>
@@ -2334,6 +2503,7 @@ function renderToday() {
                     <div class="done-title">Program Complete</div>
                     <div class="done-sub">All 36 sessions from the 9-week program are logged.</div>
                 </div>
+                ${chooseButton('Repeat a workout')}
             </div>
         `;
     } else if (alreadyDone) {
@@ -2344,6 +2514,7 @@ function renderToday() {
                     <div class="done-title">Workout Complete!</div>
                     <div class="done-sub">Great work. Rest up and come back stronger.</div>
                 </div>
+                ${chooseButton('Do another workout')}
             </div>
         `;
     } else if (!isWorkoutDay) {
@@ -2358,6 +2529,7 @@ function renderToday() {
                         ${hasActiveForThis ? 'Resume Workout' : 'Train Anyway'}
                     </button>
                 </div>
+                ${chooseButton('Choose a different workout')}
             </div>
         `;
     } else {
@@ -2376,11 +2548,15 @@ function renderToday() {
                 const display = convertWeight(STARTER_WEIGHTS[ex.name]);
                 prevText = `Start: ~${display} ${unitLabel()}`;
             }
+            const photo = getMachinePhoto(ex.name);
             html += `
                 <div class="exercise-row">
-                    <div>
-                        <div class="exercise-name">${ex.name}</div>
-                        <div class="exercise-meta">${targetSummary(ex)}</div>
+                    <div class="exercise-row-main">
+                        ${photo ? `<img class="exercise-row-photo" src="${photo.dataUrl}" alt="Your machine for ${escapeHtml(ex.name)}" onclick="openPhotoView('${escapeForJsAttr(ex.name)}')">` : ''}
+                        <div>
+                            <div class="exercise-name">${ex.name}</div>
+                            <div class="exercise-meta">${targetSummary(ex)}</div>
+                        </div>
                     </div>
                     <div style="display:flex;align-items:center;gap:10px;flex-shrink:0;">
                         <div class="exercise-actions">
@@ -2400,6 +2576,7 @@ function renderToday() {
                 <button class="btn btn-primary" onclick="${hasActiveForThis ? "switchTab('workout')" : `startWorkout('${workout.id}')`}">
                     ${hasActiveForThis ? 'Resume' : 'Start'} ${workout.name}
                 </button>
+                ${chooseButton('Choose a different workout')}
             </div>
         `;
     }
@@ -2414,7 +2591,7 @@ function renderToday() {
                     <div class="history-header">
                         <div>
                             <div class="history-date">${formatDate(session.date)}</div>
-                            <div class="history-title">${session.name || workoutLabel(getWorkoutById(session.id || session.type))}</div>
+                            <div class="history-title">${escapeHtml(session.name || workoutLabel(getWorkoutById(session.id || session.type)))}</div>
                         </div>
                         <div class="history-badge">W${session.week || getWorkoutById(session.id || session.type)?.week || ''}</div>
                     </div>
@@ -2430,10 +2607,64 @@ function renderToday() {
 }
 
 // ════════════════════════════════════════════════════════════
+// WORKOUT PICKER (do something other than the recommended workout)
+// ════════════════════════════════════════════════════════════
+
+function openWorkoutPicker() {
+    const history = getHistory();
+    const lastDone = {};
+    history.forEach(session => {
+        const id = session.id || session.type;
+        if (!lastDone[id] || session.date > lastDone[id]) lastDone[id] = session.date;
+    });
+    const next = getNextWorkout();
+    let html = '';
+    let week = null;
+    PROGRAM.forEach(workout => {
+        if (workout.week !== week) {
+            week = workout.week;
+            html += `<div class="picker-week">Week ${week}</div>`;
+        }
+        const isNext = next && next.id === workout.id;
+        const done = lastDone[workout.id];
+        const tag = isNext ? 'Recommended' : done ? `✓ ${shortDate(done)}` : '';
+        const preview = workout.exercises.slice(0, 3).map(ex => ex.name).join(', ');
+        html += `
+            <button class="picker-row${isNext ? ' next' : done ? ' done' : ''}" onclick="pickWorkout('${workout.id}')">
+                <div>
+                    <div class="picker-row-name">${workout.name} <span style="font-weight:400;color:var(--text-muted);">· ${workout.day}</span></div>
+                    <div class="picker-row-detail">${preview}${workout.exercises.length > 3 ? '…' : ''}</div>
+                </div>
+                <span class="picker-tag">${tag}</span>
+            </button>`;
+    });
+    const list = document.getElementById('workout-picker-list');
+    list.innerHTML = html;
+    document.getElementById('workout-picker-modal').classList.add('visible');
+    const target = list.querySelector('.picker-row.next');
+    if (target) setTimeout(() => target.scrollIntoView({ block: 'center' }), 0);
+}
+
+function closeWorkoutPicker() {
+    document.getElementById('workout-picker-modal').classList.remove('visible');
+}
+
+function pickWorkout(id) {
+    closeWorkoutPicker();
+    if (state.activeSession && state.activeSession.id === id && !state.activeSession.editingKey) {
+        switchTab('workout');
+        return;
+    }
+    const next = getNextWorkout();
+    startWorkout(id, todayStr(), { offPlan: !next || next.id !== id });
+}
+
+// ════════════════════════════════════════════════════════════
 // START WORKOUT
 // ════════════════════════════════════════════════════════════
 
-function startWorkout(id, scheduledDate = todayStr()) {
+// offPlan: picked from the workout list instead of the recommended one (see AppCore.getNextWorkout).
+function startWorkout(id, scheduledDate = todayStr(), { offPlan = false } = {}) {
     const workout = getWorkoutById(id);
     if (!workout) return;
     if (state.activeSession) {
@@ -2455,7 +2686,8 @@ function startWorkout(id, scheduledDate = todayStr()) {
         scheduledDate,
         startedAt: todayStr(),
         sets: {},
-        swaps: {}
+        swaps: {},
+        offPlan
     };
     workout.exercises.forEach(ex => {
         state.activeSession.sets[ex.name] = [];
@@ -2534,13 +2766,13 @@ function renderWorkout() {
                         <div class="exercise-actions">
                             <button class="info-btn" onclick="openExerciseInfo('${activeName}', '${ex.name}')" aria-label="About ${activeName}">i</button>
                             <a class="youtube-btn" href="${youtubeTutorialUrl(activeName)}" target="_blank" rel="noopener noreferrer" aria-label="YouTube tutorial for ${activeName}">▶</a>
-                            <button class="camera-btn" onclick="triggerPhotoCapture('${escapeForJsAttr(activeName)}')" aria-label="${machinePhoto ? 'Retake' : 'Add'} machine photo for ${activeName}">📷</button>
+                            <button class="camera-btn" onclick="triggerPhotoCapture('${escapeForJsAttr(activeName)}')" aria-label="${machinePhoto ? 'Replace' : 'Add'} machine photo for ${activeName}">📷</button>
                         </div>
                     </div>
                     <div class="exercise-card-target">${targetSummary(ex)} · <button class="btn-swap-back" style="display:inline;width:auto;padding:3px 7px;margin:0;" onclick="editExerciseNote('${escapeForJsAttr(activeName)}')">Setup notes</button></div>
                     ${getExerciseNote(activeName) ? `<div class="exercise-note">${escapeHtml(getExerciseNote(activeName))}</div>` : ''}
                     <div class="progress-dots">${dots}</div>
-                    ${machinePhoto ? `<div class="machine-photo-row"><img class="machine-photo-thumb" src="${machinePhoto}" alt="Your ${activeName} machine" onclick="openPhotoView('${escapeForJsAttr(activeName)}')"></div>` : ''}
+                    ${machinePhotoBlock(activeName)}
                 </div>
         `;
 
@@ -2566,7 +2798,7 @@ function renderWorkout() {
                         <span class="set-num">${i + 1}</span>
                         <button class="set-val" style="background:none;border:0;color:inherit;font:inherit;padding:0;" onclick="editSet('${escapeForJsAttr(activeName)}', ${i})">${disp}</button>
                         ${repsCol}
-                        <button class="delete-btn" onclick="deleteSet('${activeName}', ${i})">×</button>
+                        <button class="delete-btn" onclick="deleteSet('${escapeForJsAttr(activeName)}', ${i})">×</button>
                     </div>
                 `;
             });
@@ -2602,7 +2834,7 @@ function renderWorkout() {
                         <input class="set-input" type="number" inputmode="numeric" placeholder="${defaultReps}"
                             id="r-${safeKey}" value="${defaultReps}">
                     </div>
-                    <button class="btn-add" onclick="addSet('${activeName}')">+</button>
+                    <button class="btn-add" onclick="addSet('${escapeForJsAttr(activeName)}')">+</button>
                 </div>
             `;
         } else {
@@ -2618,7 +2850,7 @@ function renderWorkout() {
                         <input class="set-input" type="number" inputmode="numeric" placeholder="${defaultReps}"
                             id="r-${safeKey}" value="${defaultReps}">
                     </div>
-                    <button class="btn-add" onclick="addSet('${activeName}')">+</button>
+                    <button class="btn-add" onclick="addSet('${escapeForJsAttr(activeName)}')">+</button>
                 </div>
             `;
         }
@@ -2683,8 +2915,12 @@ function renderBonusSection(workout, sets) {
                 <div class="exercise-card-header">
                     <div class="exercise-title-row">
                         <div class="exercise-card-name">${dispName}</div>
-                        <button class="delete-btn" onclick="removeBonusExercise('${escapeForJsAttr(workout.name)}', '${jsName}')" title="Remove from this workout's bonus list" aria-label="Remove ${dispName}">×</button>
+                        <div class="exercise-actions">
+                            <button class="camera-btn" onclick="triggerPhotoCapture('${jsName}')" aria-label="Machine photo for ${dispName}">📷</button>
+                            <button class="delete-btn" onclick="removeBonusExercise('${escapeForJsAttr(workout.name)}', '${jsName}')" title="Remove from this workout's bonus list" aria-label="Remove ${dispName}">×</button>
+                        </div>
                     </div>
+                    ${machinePhotoBlock(b.name)}
                 </div>
         `;
 
@@ -2707,7 +2943,7 @@ function renderBonusSection(workout, sets) {
                 html += `
                     <div class="set-row">
                         <span class="set-num">${i + 1}</span>
-                        <span class="set-val">${disp}</span>
+                        <button class="set-val" style="background:none;border:0;color:inherit;font:inherit;padding:0;" onclick="editSet('${jsName}', ${i})">${disp}</button>
                         ${repsCol}
                         <button class="delete-btn" onclick="deleteSet('${jsName}', ${i})">×</button>
                     </div>
@@ -2858,10 +3094,12 @@ function addSet(exerciseName) {
     const needsWeight = logType === 'weighted';
 
     const rVal = parseInt(rInput.value);
-    const wVal = wInput ? parseFloat(wInput.value) : null;
+    const wRaw = wInput ? wInput.value.trim() : '';
+    const wVal = wInput ? parseFloat(wRaw) : null;
 
     let valid = true;
-    if (needsWeight && (!wVal || wVal <= 0)) { wInput.classList.add('error'); valid = false; }
+    // 0 is allowed (bodyweight or fully assisted sets); blank or negative is not.
+    if (needsWeight && (!wInput || wRaw === '' || !(wVal >= 0))) { if (wInput) wInput.classList.add('error'); valid = false; }
     else if (wInput) wInput.classList.remove('error');
     if (!rVal || rVal <= 0) { rInput.classList.add('error'); valid = false; }
     else rInput.classList.remove('error');
@@ -2898,7 +3136,7 @@ function editSet(exerciseName, index) {
         if (reps === null) return;
         const parsedWeight = Number(weight);
         const parsedReps = Number.parseInt(reps, 10);
-        if (!(parsedWeight > 0) || !(parsedReps > 0)) return alert('Enter a positive weight and rep count.');
+        if (String(weight).trim() === '' || !(parsedWeight >= 0) || !(parsedReps > 0)) return alert('Enter a weight (0 or more) and a positive rep count.');
         set.weight = storeWeight(parsedWeight);
         set.reps = parsedReps;
     } else {
@@ -2974,12 +3212,13 @@ function finishWorkout() {
         day: state.activeSession.day,
         sets: state.activeSession.sets,
         swaps: state.activeSession.swaps || {},
+        ...(state.activeSession.offPlan ? { offPlan: true } : {}),
     };
     const summary = getSessionSummary(completedSession);
     const targetIndex = state.activeSession.editingKey ? findHistoryIndexByKey(history, state.activeSession.editingKey) : -1;
     if (targetIndex !== -1) history.splice(targetIndex, 1, completedSession);
     else history.push(completedSession);
-    saveHistory(history);
+    if (!saveHistory(history)) return; // keep the workout open so nothing is lost
 
     state.activeSession = null;
     saveActiveSession();
@@ -3055,7 +3294,7 @@ function renderWeekReview() {
                 <div class="week-card-header">
                     <div>
                         <div class="week-day">${date.toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' })}</div>
-                        <div class="week-workout">${completed ? completed.name : workout?.name || 'Program Complete'}</div>
+                        <div class="week-workout">${escapeHtml(completed ? completed.name : workout?.name || 'Program Complete')}</div>
                         <div class="week-detail">${workoutLabel(workout)}${workout ? `<br>${exerciseList}` : ''}</div>
                     </div>
                     <div class="week-status ${status}">${statusText}</div>
@@ -3115,7 +3354,7 @@ function renderHistory(selectedExercise = '') {
                 <div class="history-header">
                     <div>
                         <div class="history-date">${formatDate(session.date)}</div>
-                        <div class="history-title">${session.name || workoutLabel(getWorkoutById(session.id || session.type))}</div>
+                        <div class="history-title">${escapeHtml(session.name || workoutLabel(getWorkoutById(session.id || session.type)))}</div>
                     </div>
                     <div style="display:flex;align-items:center;gap:8px;">
                         <div class="history-badge">W${session.week || getWorkoutById(session.id || session.type)?.week || ''}</div>
@@ -3213,7 +3452,7 @@ function deleteSession(index) {
     if (!confirm('Delete this workout session? This cannot be undone.')) return;
     const history = getHistory();
     history.splice(index, 1);
-    saveHistory(history);
+    if (!saveHistory(history)) return;
     renderHistory();
     // Refresh today stats too if visible
     if (document.getElementById('view-today').classList.contains('active')) renderToday();
@@ -3376,8 +3615,7 @@ function importCsvFile(event) {
             const merged = AppCore.mergeHistory(current, imported);
             const added = merged.length - before;
             if (!confirm(`Found ${imported.length} session(s) in this file. ${added} new session(s) will be added (duplicates by date and workout are skipped). Continue?`)) return;
-            saveHistory(merged);
-            location.reload();
+            if (saveHistory(merged)) location.reload();
         } catch (error) {
             alert(`Could not import that CSV: ${error.message}`);
         } finally {
@@ -3388,7 +3626,7 @@ function importCsvFile(event) {
 }
 
 function exportBackup() {
-    const data = { format: 'doomscroll-fitness-backup', version: 1, exportedAt: new Date().toISOString(), storage: {} };
+    const data = { format: 'doomscroll-fitness-backup', version: 2, exportedAt: new Date().toISOString(), storage: {}, photos: photoCache };
     for (let i = 0; i < localStorage.length; i++) {
         const key = localStorage.key(i);
         if (key && key.startsWith('josh_program_')) data.storage[key] = localStorage.getItem(key);
@@ -3404,16 +3642,26 @@ function restoreBackup(event) {
     const file = input.files && input.files[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
         try {
             const backup = JSON.parse(reader.result);
             if (backup.format !== 'doomscroll-fitness-backup' || !backup.storage || typeof backup.storage !== 'object') {
                 throw new Error('Not a Doomscroll Fitness backup');
             }
+            const rawHistory = backup.storage.josh_program_history;
+            if (rawHistory !== undefined && !Array.isArray(AppCore.safeJsonParse(rawHistory, null))) {
+                throw new Error('The workout history in this backup is damaged');
+            }
+            const photos = backup.photos && typeof backup.photos === 'object' ? Object.entries(backup.photos)
+                .filter(([, entry]) => entry && typeof entry.dataUrl === 'string' && entry.dataUrl.startsWith('data:image/')) : [];
             if (!confirm('Restore this backup? Current app data with matching keys will be replaced.')) return;
             Object.entries(backup.storage).forEach(([key, value]) => {
                 if (key.startsWith('josh_program_') && typeof value === 'string') localStorage.setItem(key, value);
             });
+            if (photos.length) {
+                await photoWrite(store => photos.forEach(([name, entry]) =>
+                    store.put({ dataUrl: entry.dataUrl, takenAt: typeof entry.takenAt === 'string' ? entry.takenAt : null }, name)));
+            }
             location.reload();
         } catch (error) {
             alert(`Could not restore backup: ${error.message}`);
@@ -3454,61 +3702,114 @@ function exportCSV() {
     downloadBlob(new Blob([csv], { type: 'text/csv' }), `josh-program-${todayStr()}.csv`);
 }
 
+// The rest timer works from a wall-clock end time instead of counting ticks. Phones pause
+// timers while you're in another app, so a tick counter falls behind; an end time doesn't.
+// After the rest is over it keeps counting up (+0:23) so you can see how long you've overrun.
 let restTimerInterval = null;
-let restTimerRemaining = 0;
+let restTimerEndsAt = 0;
+let restTimerAlerted = false;
+let audioContext = null;
+const REST_TIMER_KEY = 'josh_program_rest_ends_at';
+const REST_OVERTIME_LIMIT = 15 * 60; // hide the timer after 15 minutes over
 
 function setRestDuration(value) {
     localStorage.setItem('josh_program_rest_seconds', String(Number(value) || 0));
 }
 
+// iPhone only lets a page play sound after a tap, so this is called from the + (add set) tap.
+function unlockAudio() {
+    try {
+        const Context = window.AudioContext || window.webkitAudioContext;
+        if (!Context) return;
+        if (!audioContext) audioContext = new Context();
+        if (audioContext.state === 'suspended') audioContext.resume();
+    } catch (_) { /* sound is a nice-to-have */ }
+}
+
+function playRestDoneSound() {
+    if (!audioContext) return;
+    try {
+        [0, 0.28].forEach(offset => {
+            const oscillator = audioContext.createOscillator();
+            const gain = audioContext.createGain();
+            oscillator.frequency.value = 880;
+            oscillator.connect(gain);
+            gain.connect(audioContext.destination);
+            const start = audioContext.currentTime + offset;
+            gain.gain.setValueAtTime(0.0001, start);
+            gain.gain.exponentialRampToValueAtTime(0.35, start + 0.02);
+            gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.22);
+            oscillator.start(start);
+            oscillator.stop(start + 0.24);
+        });
+    } catch (_) { /* ignore */ }
+}
+
 function startRestTimer() {
     const seconds = Number(localStorage.getItem('josh_program_rest_seconds') || 90);
     if (seconds <= 0) return;
-    restTimerRemaining = seconds;
-    clearInterval(restTimerInterval);
-    document.getElementById('timer-toast').classList.add('visible');
-    updateRestTimerDisplay();
-    restTimerInterval = setInterval(() => {
-        restTimerRemaining--;
-        updateRestTimerDisplay();
-        if (restTimerRemaining <= 0) {
-            clearInterval(restTimerInterval);
-            restTimerInterval = null;
-            if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
-            document.getElementById('timer-value').textContent = 'Ready';
-        }
-    }, 1000);
+    unlockAudio();
+    runRestTimer(Date.now() + seconds * 1000);
 }
 
-function updateRestTimerDisplay() {
-    const minutes = Math.floor(Math.max(0, restTimerRemaining) / 60);
-    const seconds = Math.max(0, restTimerRemaining) % 60;
-    document.getElementById('timer-value').textContent = `${minutes}:${String(seconds).padStart(2, '0')}`;
+function runRestTimer(endsAt) {
+    restTimerEndsAt = endsAt;
+    restTimerAlerted = endsAt <= Date.now();
+    try { localStorage.setItem(REST_TIMER_KEY, String(endsAt)); } catch (_) { /* not essential */ }
+    document.getElementById('timer-toast').classList.add('visible');
+    clearInterval(restTimerInterval);
+    restTimerInterval = setInterval(tickRestTimer, 250);
+    tickRestTimer();
+}
+
+function tickRestTimer() {
+    if (!restTimerEndsAt) return;
+    const remaining = AppCore.timerRemaining(restTimerEndsAt, Date.now());
+    const toast = document.getElementById('timer-toast');
+    const value = document.getElementById('timer-value');
+    if (remaining > 0) {
+        toast.classList.remove('overtime');
+        value.textContent = AppCore.formatTimer(remaining);
+        return;
+    }
+    if (remaining < -REST_OVERTIME_LIMIT) return stopRestTimer();
+    toast.classList.add('overtime');
+    value.textContent = remaining === 0 ? 'Go!' : `Go! ${AppCore.formatTimer(remaining)}`;
+    // Alert once, and only while the app is on screen (it also fires when you come back to it).
+    if (!restTimerAlerted && !document.hidden) {
+        restTimerAlerted = true;
+        playRestDoneSound();
+        if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+    }
 }
 
 function addTimerSeconds(seconds) {
-    restTimerRemaining += seconds;
-    document.getElementById('timer-toast').classList.add('visible');
-    updateRestTimerDisplay();
-    if (!restTimerInterval) {
-        restTimerInterval = setInterval(() => {
-            restTimerRemaining--;
-            updateRestTimerDisplay();
-            if (restTimerRemaining <= 0) {
-                clearInterval(restTimerInterval);
-                restTimerInterval = null;
-                if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
-                document.getElementById('timer-value').textContent = 'Ready';
-            }
-        }, 1000);
-    }
+    const base = restTimerEndsAt ? Math.max(restTimerEndsAt, Date.now()) : Date.now();
+    runRestTimer(base + seconds * 1000);
 }
 
 function stopRestTimer() {
     clearInterval(restTimerInterval);
     restTimerInterval = null;
-    document.getElementById('timer-toast').classList.remove('visible');
+    restTimerEndsAt = 0;
+    try { localStorage.removeItem(REST_TIMER_KEY); } catch (_) { /* ignore */ }
+    const toast = document.getElementById('timer-toast');
+    toast.classList.remove('visible', 'overtime');
 }
+
+// If the app was closed mid-rest, pick the timer back up when it reopens.
+function resumeRestTimer() {
+    const endsAt = Number(localStorage.getItem(REST_TIMER_KEY));
+    if (!state.activeSession || !endsAt || AppCore.timerRemaining(endsAt, Date.now()) < -REST_OVERTIME_LIMIT) {
+        try { localStorage.removeItem(REST_TIMER_KEY); } catch (_) { /* ignore */ }
+        return;
+    }
+    runRestTimer(endsAt);
+}
+
+document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) tickRestTimer();
+});
 
 // ════════════════════════════════════════════════════════════
 // MACHINE PHOTOS
@@ -3540,13 +3841,14 @@ function handlePhotoFileSelected(event) {
             canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
             const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
 
-            setMachinePhoto(name, dataUrl);
-
-            const active = document.querySelector('.view.active');
-            if (active) renderView(active.id.replace('view-', ''));
-            if (document.getElementById('photo-view-modal').classList.contains('visible')) {
-                openPhotoView(name);
-            }
+            setMachinePhoto(name, dataUrl).then(saved => {
+                if (!saved) return;
+                const active = document.querySelector('.view.active');
+                if (active) renderView(active.id.replace('view-', ''));
+                if (document.getElementById('photo-view-modal').classList.contains('visible')) {
+                    openPhotoView(name);
+                }
+            });
         };
         img.src = reader.result;
     };
@@ -3558,7 +3860,8 @@ function openPhotoView(name) {
     if (!photo) return;
     photoTargetExercise = name;
     document.getElementById('photo-view-title').textContent = name;
-    document.getElementById('photo-view-img').src = photo;
+    document.getElementById('photo-view-img').src = photo.dataUrl;
+    document.getElementById('photo-view-date').textContent = photo.takenAt ? `Taken ${formatDate(photo.takenAt)}` : '';
     document.getElementById('photo-view-modal').classList.add('visible');
 }
 
@@ -3570,9 +3873,10 @@ function retakePhotoFromModal() {
     triggerPhotoCapture(photoTargetExercise);
 }
 
-function removePhotoFromModal() {
+async function removePhotoFromModal() {
     if (!photoTargetExercise) return;
-    deleteMachinePhoto(photoTargetExercise);
+    if (!confirm(`Remove your photo for ${photoTargetExercise}?`)) return;
+    await deleteMachinePhoto(photoTargetExercise);
     closePhotoView();
     const active = document.querySelector('.view.active');
     if (active) renderView(active.id.replace('view-', ''));
@@ -3590,11 +3894,17 @@ document.getElementById(`unit-${state.unit === 'lbs' ? 'kg' : 'lbs'}`).classList
 let swRegistration = null;
 let waitingServiceWorker = null;
 let reloadingForUpdate = false;
+let userRequestedUpdate = false;
+// On the very first visit the new service worker takes control of the page, which fires
+// controllerchange. That isn't an update, so only reload when an earlier version was in control
+// (or the user tapped Update).
+const hadServiceWorkerController = 'serviceWorker' in navigator && !!navigator.serviceWorker.controller;
 let checkingForUpdates = false;
 
 function applyAppUpdate() {
     if (!waitingServiceWorker) return;
     setUpdateStatus('Installing update…');
+    userRequestedUpdate = true;
     waitingServiceWorker.postMessage('SKIP_WAITING');
 }
 
@@ -3701,20 +4011,24 @@ if ('serviceWorker' in navigator) {
         registration.update().catch(() => {});
     }).catch(() => {});
     navigator.serviceWorker.addEventListener('controllerchange', () => {
-        if (reloadingForUpdate) return;
+        if (reloadingForUpdate || !(hadServiceWorkerController || userRequestedUpdate)) return;
         reloadingForUpdate = true;
         location.reload();
     });
 }
 
 document.addEventListener('keydown', e => {
-    if (e.key === 'Escape') { closeExerciseInfo(); closePhotoView(); }
+    if (e.key === 'Escape') { closeExerciseInfo(); closePhotoView(); closeWorkoutPicker(); }
 });
 
-// Seed a fresh install with the bundled CSV history before showing the app.
-importBundledHistory().finally(() => {
+// Ask the browser not to clear this app's storage when the phone is low on space.
+if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+
+// Seed a fresh install with the bundled CSV history and load machine photos before showing the app.
+Promise.allSettled([importBundledHistory(), loadMachinePhotos()]).finally(() => {
     // Resume any in-progress workout from earlier today.
     loadActiveSession();
+    resumeRestTimer();
     renderToday();
 });
 </script>
